@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Arena: controle Bluetooth</title>
+<style>
+  body { margin: 0; padding: 16px; background: #0b1020; color: #fff; font-family: sans-serif; text-align: center;
+         user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+  button { width: 100%; border: 0; border-radius: 18px; font-size: 26px; font-weight: bold; color: #fff; }
+  #conectar { padding: 34px; background: #1d6fe0; }
+  #centro { height: 40vh; background: #d6334a; margin-top: 16px; }
+  #estado { font-size: 19px; min-height: 52px; }
+  #medida { font-size: 17px; color: #9ee; min-height: 24px; }
+  input { width: 100%; }
+</style>
+</head>
+<body>
+<h2>⚔️ Arena (Bluetooth)</h2>
+<p id="estado">Toque em CONECTAR e escolha "Arena"</p>
+<p id="medida"></p>
+<button id="conectar">CONECTAR</button>
+<button id="centro">CENTRALIZAR<br><small>aponte o topo do celular para o meio da TV e toque</small></button>
+<p>Sensibilidade</p>
+<input id="sens" type="range" min="0.5" max="2.5" step="0.1" value="1.2">
+<script>
+"use strict";
+const SERVICO = "6e2f0001-7b1d-4c55-9a3e-5ab3e1000001";
+const POSICAO = "6e2f0002-7b1d-4c55-9a3e-5ab3e1000001";
+const GRAUS = Math.PI / 180;
+const $ = (id) => document.getElementById(id);
+const dizer = (texto) => { $("estado").textContent = texto; };
+let alvo = null, canal = null, rumo = null, centro = null, nova = null, ocupado = false;
+const GRUPO = 4;
+let enviadas = 0, noGrupo = 0, demora = null, ouvindo = false;
+
+async function enviar() {
+  // um envio de cada vez, sempre com a posição mais recente: não acumula atraso
+  if (ocupado || !canal || !nova) return;
+  ocupado = true;
+  const dados = new DataView(new ArrayBuffer(4));
+  dados.setInt16(0, Math.round(nova.x * 10000), true);
+  dados.setInt16(2, Math.round(nova.y * 10000), true);
+  nova = null;
+  try {
+    // a cada GRUPO envios, um espera a confirmação do stick: a fila nunca passa desse tamanho
+    if (++noGrupo < GRUPO) {
+      await canal.writeValueWithoutResponse(dados);
+    } else {
+      noGrupo = 0;
+      const inicio = performance.now();
+      await canal.writeValueWithResponse(dados);
+      const levou = performance.now() - inicio;
+      demora = demora === null ? levou : demora * 0.8 + levou * 0.2;
+    }
+    enviadas++;
+  } catch (e) { dizer("Erro ao enviar: " + e.message); }
+  ocupado = false;
+  if (nova) enviar();
+}
+
+setInterval(() => {
+  if (canal) $("medida").textContent =
+    `${enviadas} envios/s` + (demora === null ? "" : ` · ida e volta ${demora.toFixed(0)} ms`);
+  enviadas = 0;
+}, 1000);
+
+function aoMover(e) {
+  if (e.alpha === null || e.beta === null) { dizer("Este celular não informa o movimento."); return; }
+  const a = e.alpha * GRAUS, b = e.beta * GRAUS;
+  const fx = -Math.cos(b) * Math.sin(a), fy = Math.cos(b) * Math.cos(a), fz = Math.sin(b);
+  rumo = { giro: Math.atan2(fx, fy), inclinacao: Math.asin(Math.max(-1, Math.min(1, fz))) };
+  if (!centro) centro = rumo;
+  let d = rumo.giro - centro.giro;
+  d = Math.atan2(Math.sin(d), Math.cos(d));
+  const s = Number($("sens").value);
+  const limitar = (v) => Math.max(-1, Math.min(1, v));
+  nova = { x: limitar(d / (35 * GRAUS) * s), y: limitar(-(rumo.inclinacao - centro.inclinacao) / (25 * GRAUS) * s) };
+  enviar();
+}
+
+$("conectar").onclick = async () => {
+  if (!navigator.bluetooth) { dizer("Este navegador não permite Bluetooth em páginas. Use o Chrome no Android."); return; }
+  try {
+    if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
+      await DeviceOrientationEvent.requestPermission();
+    }
+    dizer("Escolha \"Arena\" na lista…");
+    alvo = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICO] }] });
+    alvo.addEventListener("gattserverdisconnected", () => {
+      canal = null;
+      $("conectar").style.display = "";
+      dizer("Desconectado. Toque em CONECTAR.");
+    });
+    dizer("Conectando…");
+    const servidor = await alvo.gatt.connect();
+    canal = await (await servidor.getPrimaryService(SERVICO)).getCharacteristic(POSICAO);
+    ocupado = false;
+    $("conectar").style.display = "none";
+    dizer("Conectado! Aponte para a TV e toque em CENTRALIZAR.");
+    if (!ouvindo) { addEventListener("deviceorientation", aoMover); ouvindo = true; }
+    try { await navigator.wakeLock.request("screen"); } catch (e) { /* a tela pode apagar */ }
+  } catch (e) {
+    dizer("Não conectou: " + e.message);
+  }
+};
+$("centro").addEventListener("pointerdown", () => { if (rumo) { centro = rumo; dizer("Centralizado!"); } });
+</script>
+</body>
+</html>
